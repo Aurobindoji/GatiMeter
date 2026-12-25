@@ -1,6 +1,6 @@
 [package]
 name = "gatimeter"
-version = "0.1.10"
+version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Network speed, system load and SSD-write warnings on the Windows taskbar, without any kernel driver"
@@ -16,6 +16,7 @@ version = "0.61"
 features = [
     "Wdk_System_SystemInformation",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",
@@ -27,6 +28,7 @@ features = [
     "Win32_System_Ioctl",
     "Win32_System_LibraryLoader",
     "Win32_System_Performance",
+    "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",

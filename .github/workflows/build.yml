@@ -1,0 +1,32 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --release --locked
+      - name: Name the file and its checksum
+        shell: pwsh
+        run: |
+          $v = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $name = "GatiMeter-v$v-windows-x64.exe"
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/GatiMeter.exe "dist/$name"
+          "$((Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLower())  $name" | Set-Content "dist/$name.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GatiMeter
+          path: dist/*

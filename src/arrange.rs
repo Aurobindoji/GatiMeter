@@ -5,351 +5,307 @@ use std::cell::Cell;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{
-    COLOR_BTNFACE, CreateFontIndirectW, DEFAULT_CHARSET, DeleteObject, FillRect, HBRUSH, HDC,
-    HFONT, LOGFONTW,
-};
+use windows_sys::Win32::Graphics::Gdi::{COLOR_BTNFACE, DeleteObject, FillRect, HBRUSH, HDC, HFONT, SetTextColor};
 use windows_sys::Win32::UI::Controls::{
-    LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVIF_PARAM, LVIF_TEXT, LVIS_FOCUSED, LVIS_SELECTED,
-    LVIS_STATEIMAGEMASK, LVITEMW, LVM_DELETEALLITEMS, LVM_ENSUREVISIBLE, LVM_GETHEADER,
-    LVM_GETNEXTITEM, LVM_SETBKCOLOR, LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR,
-    LVM_INSERTCOLUMNW, LVM_INSERTITEMW, LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE,
-    LVM_SETITEMSTATE, LVM_SETITEMTEXTW, LVN_ITEMCHANGED, LVNI_SELECTED, LVS_EX_CHECKBOXES,
-    LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL,
-    NMHDR, NMLISTVIEW, WC_LISTVIEWW,
+    CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDRF_DODEFAULT, CDRF_NOTIFYITEMDRAW, LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVIF_TEXT, LVIS_FOCUSED, LVIS_SELECTED, LVIS_STATEIMAGEMASK, LVITEMW,
+    LVM_DELETEALLITEMS, LVM_ENSUREVISIBLE, LVM_GETHEADER, LVM_GETNEXTITEM, LVM_INSERTCOLUMNW, LVM_INSERTITEMW,
+    LVM_SETBKCOLOR, LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMSTATE, LVM_SETITEMTEXTW,
+    LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR, LVN_ITEMCHANGED, LVNI_SELECTED, LVS_EX_CHECKBOXES, LVS_EX_DOUBLEBUFFER,
+    LVS_EX_FULLROWSELECT, LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, NMLISTVIEW, WC_LISTVIEWW,
 };
-use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BS_PUSHBUTTON, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
-    GetDlgItem, IsDialogMessageW, IsWindow, MSG, MoveWindow, SW_SHOWNORMAL, SWP_NOACTIVATE,
-    SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, WM_APP,
-    WM_COMMAND, WM_CREATE, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_NOTIFY, WM_SETFONT, WS_BORDER, WS_CAPTION, WS_CHILD,
+    BS_PUSHBUTTON, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetDlgItem,
+    IDCANCEL, IsDialogMessageW, MSG, MoveWindow, PostMessageW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
+    SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, WM_APP, WM_COMMAND, WM_CREATE, WM_CTLCOLORSTATIC,
+    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_NOTIFY, WM_SETFONT, WS_BORDER, WS_CAPTION, WS_CHILD,
     WS_EX_CONTROLPARENT, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::app::with_app;
-use crate::settings::{ITEMS, Item, Settings};
-use crate::sys::{hinstance, wide};
+use crate::config::{ITEMS, Item, Settings};
+use crate::theme;
+use crate::win::{self, hinstance, px, wide};
 
 const CLASS: &str = "GatiMeter.Arrange";
-const ID_HINT: i32 = 10;
-const ID_LIST: i32 = 11;
-const ID_UP: i32 = 12;
-const ID_DOWN: i32 = 13;
-const ID_RESET: i32 = 14;
-const ID_CLOSE: i32 = 15;
-const IDCANCEL: i32 = 2;
-/// Posted to refill the list after a tick-box change (not safe inside the notification).
+const HINT: i32 = 10;
+const LIST: i32 = 11;
+const UP: i32 = 12;
+const DOWN: i32 = 13;
+const RESET: i32 = 14;
+const CLOSE: i32 = 15;
+const BUTTONS: [i32; 4] = [UP, DOWN, RESET, CLOSE];
+/// Posted to fill the list again after a tick (not allowed inside the notification).
 const WM_APP_REFILL: u32 = WM_APP + 10;
 
 /// Client area at 96 DPI.
-const CLIENT_W: i32 = 500;
-const CLIENT_H: i32 = 340;
+const W: i32 = 520;
+const H: i32 = 350;
 
 thread_local! {
     static WIN: Cell<HWND> = const { Cell::new(null_mut()) };
     static FONT: Cell<HFONT> = const { Cell::new(null_mut()) };
-    /// True while the list is being refilled, so its notifications are ignored.
+    /// True while the list is being filled, so its notifications are ignored.
     static FILLING: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn register() {
-    crate::app::register_class_bg(CLASS, Some(proc), 0, (COLOR_BTNFACE + 1) as usize as HBRUSH);
+    win::register_class(CLASS, Some(proc), 0, (COLOR_BTNFACE + 1) as usize as HBRUSH);
 }
 
 /// Opens the window, or brings it forward.
 pub fn show() {
-    let hwnd = WIN.with(|w| w.get());
     unsafe {
-        if !hwnd.is_null() && IsWindow(hwnd) != 0 {
+        if WIN.get().is_null() {
+            let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+            let dpi = GetDpiForSystem().max(96);
+            let mut r = RECT { left: 0, top: 0, right: px(W, dpi), bottom: px(H, dpi) };
+            AdjustWindowRectExForDpi(&mut r, style, 0, WS_EX_CONTROLPARENT, dpi);
+            let title = format!("GatiMeter - {}", tr!("Arrange items", "क्रम बदलें"));
+            CreateWindowExW(
+                WS_EX_CONTROLPARENT,
+                wide(CLASS).as_ptr(),
+                wide(&title).as_ptr(),
+                style,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                r.right - r.left,
+                r.bottom - r.top,
+                null_mut(),
+                null_mut(),
+                hinstance(),
+                null(),
+            );
+        }
+        let hwnd = WIN.get();
+        if !hwnd.is_null() {
             apply_theme(hwnd);
             fill(None);
             ShowWindow(hwnd, SW_SHOWNORMAL);
             SetForegroundWindow(hwnd);
-            return;
         }
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
-        let dpi = GetDpiForSystem().max(96);
-        let mut r = RECT { left: 0, top: 0, right: px(CLIENT_W, dpi), bottom: px(CLIENT_H, dpi) };
-        AdjustWindowRectExForDpi(&mut r, style, 0, WS_EX_CONTROLPARENT, dpi);
-        let hwnd = CreateWindowExW(
-            WS_EX_CONTROLPARENT,
-            wide(CLASS).as_ptr(),
-            wide("GatiMeter - Arrange items").as_ptr(),
-            style,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            r.right - r.left,
-            r.bottom - r.top,
-            null_mut(),
-            null_mut(),
-            hinstance(),
-            null(),
-        );
-        if hwnd.is_null() {
-            return;
-        }
-        ShowWindow(hwnd, SW_SHOWNORMAL);
-        SetForegroundWindow(hwnd);
     }
 }
 
-/// Refreshes the list if the window is open (after the menu changed the items).
+/// Follows a change made elsewhere, if the window is open.
 pub fn refresh() {
-    let hwnd = WIN.with(|w| w.get());
-    if !hwnd.is_null() && unsafe { IsWindow(hwnd) } != 0 {
+    if !WIN.get().is_null() {
         fill(None);
     }
 }
 
-/// Gives the window keyboard navigation (Tab, Esc, Space on the tick boxes).
+/// Closes the window (its texts are in the old language after a change).
+pub fn close() {
+    let hwnd = WIN.get();
+    if !hwnd.is_null() {
+        unsafe { DestroyWindow(hwnd) };
+    }
+}
+
+/// Keyboard use of the window: Tab, Esc, Space on the tick boxes.
 pub fn pre_translate(msg: &MSG) -> bool {
-    let hwnd = WIN.with(|w| w.get());
+    let hwnd = WIN.get();
     !hwnd.is_null() && unsafe { IsDialogMessageW(hwnd, msg) } != 0
 }
 
-fn px(v: i32, dpi: u32) -> i32 {
-    v * dpi as i32 / 96
+fn control(id: i32) -> HWND {
+    unsafe { GetDlgItem(WIN.get(), id) }
 }
 
-fn item(id: i32) -> HWND {
-    unsafe { GetDlgItem(WIN.with(|w| w.get()), id) }
-}
-
-fn child(parent: HWND, class: *const u16, text: &str, style: u32, id: i32) -> HWND {
-    let t = wide(text);
-    unsafe {
+fn create_controls(hwnd: HWND) {
+    let child = |class: *const u16, text: &str, style: u32, id: i32| unsafe {
+        let text = wide(text);
         CreateWindowExW(
             0,
             class,
-            t.as_ptr(),
+            text.as_ptr(),
             WS_CHILD | WS_VISIBLE | style,
             0,
             0,
             0,
             0,
-            parent,
+            hwnd,
             id as usize as _,
             hinstance(),
             null(),
         )
+    };
+    let hint = tr!(
+        "Tick an item to show it. Select an item and move it to change its place.\nThe taskbar fills column by column (top, then bottom); the floating window lists the items from top to bottom.",
+        "दिखाने के लिए item पर निशान लगाएँ। जगह बदलने के लिए item चुनकर ऊपर या नीचे करें।\nTaskbar पर items column के हिसाब से भरते हैं (पहले ऊपर, फिर नीचे); floating window में ऊपर से नीचे।"
+    );
+    child(wide("STATIC").as_ptr(), hint, 0, HINT);
+    let style = WS_TABSTOP | WS_BORDER | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS;
+    let list = child(WC_LISTVIEWW, "", style, LIST);
+    let ex = LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER;
+    unsafe {
+        SendMessageW(list, LVM_SETEXTENDEDLISTVIEWSTYLE, ex as usize, ex as isize);
+        SetWindowSubclass(list, Some(list_proc), 1, 0);
+    }
+    for (i, title) in [tr!("Item", "Item"), tr!("Place", "जगह")].into_iter().enumerate() {
+        let t = wide(title);
+        let mut col: LVCOLUMNW = unsafe { std::mem::zeroed() };
+        col.mask = LVCF_TEXT | LVCF_WIDTH;
+        col.cx = 100;
+        col.pszText = t.as_ptr().cast_mut();
+        unsafe { SendMessageW(list, LVM_INSERTCOLUMNW, i, &raw const col as LPARAM) };
+    }
+    let button = wide("BUTTON");
+    for (id, text) in [
+        (UP, tr!("Move &up", "ऊपर (&U)")),
+        (DOWN, tr!("Move &down", "नीचे (&D)")),
+        (RESET, tr!("&Reset order", "मूल क्रम (&R)")),
+        (CLOSE, tr!("Close", "बंद करें")),
+    ] {
+        child(button.as_ptr(), text, WS_TABSTOP | BS_PUSHBUTTON as u32, id);
     }
 }
 
-fn create_controls(hwnd: HWND) {
-    let stat = wide("STATIC");
-    let button = wide("BUTTON");
-    child(
-        hwnd,
-        stat.as_ptr(),
-        "Tick an item to show it. Select an item and move it to change its place.\n\
-         The taskbar fills column by column (top, then bottom); the floating window \
-         lists the items from top to bottom.",
-        0,
-        ID_HINT,
-    );
-    let list = child(
-        hwnd,
-        WC_LISTVIEWW,
-        "",
-        WS_TABSTOP | WS_BORDER | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
-        ID_LIST,
-    );
-    unsafe {
-        let ex = LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER;
-        SendMessageW(list, LVM_SETEXTENDEDLISTVIEWSTYLE, ex as usize, ex as isize);
-        for (i, title) in ["Item", "Place"].iter().enumerate() {
-            let t = wide(title);
-            let mut col: LVCOLUMNW = std::mem::zeroed();
-            col.mask = LVCF_TEXT | LVCF_WIDTH;
-            col.cx = 100;
-            col.pszText = t.as_ptr() as *mut u16;
-            SendMessageW(list, LVM_INSERTCOLUMNW, i, &col as *const _ as isize);
+/// The dark style leaves the column titles black. They ask their parent, the
+/// list, how to be drawn; this answers with the light text colour.
+unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    if msg == WM_NOTIFY && theme::dark() {
+        let cd = unsafe { &*(lp as *const NMCUSTOMDRAW) };
+        if cd.hdr.code == NM_CUSTOMDRAW {
+            match cd.dwDrawStage {
+                CDDS_PREPAINT => return CDRF_NOTIFYITEMDRAW as LRESULT,
+                CDDS_ITEMPREPAINT => {
+                    unsafe { SetTextColor(cd.hdc, theme::DARK_TEXT) };
+                    return CDRF_DODEFAULT as LRESULT;
+                }
+                _ => {}
+            }
         }
     }
-    let push = WS_TABSTOP | BS_PUSHBUTTON as u32;
-    child(hwnd, button.as_ptr(), "Move &up", push, ID_UP);
-    child(hwnd, button.as_ptr(), "Move &down", push, ID_DOWN);
-    child(hwnd, button.as_ptr(), "&Reset order", push, ID_RESET);
-    child(hwnd, button.as_ptr(), "Close", push, ID_CLOSE);
-    apply_theme(hwnd);
+    unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
 }
 
-/// Dark or light window, list and buttons, as Windows apps are now.
 fn apply_theme(hwnd: HWND) {
-    use crate::theme;
     theme::title_bar(hwnd);
+    let list = control(LIST);
+    theme::control(list, "DarkMode_Explorer");
+    BUTTONS.iter().for_each(|&id| theme::control(control(id), "DarkMode_Explorer"));
+    let (bg, fg) = if theme::dark() { (theme::DARK_BG, theme::DARK_TEXT) } else { (0x00FF_FFFF, 0) };
     unsafe {
-        let list = GetDlgItem(hwnd, ID_LIST);
-        theme::control(list, "DarkMode_Explorer");
-        let header = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
-        theme::control(header, "DarkMode_ItemsView");
-        let (bg, fg) = if theme::dark() {
-            (theme::DARK_BG, theme::DARK_TEXT)
-        } else {
-            (0x00FF_FFFF, 0x0000_0000)
-        };
+        theme::control(SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND, "DarkMode_ItemsView");
         SendMessageW(list, LVM_SETBKCOLOR, 0, bg as isize);
         SendMessageW(list, LVM_SETTEXTBKCOLOR, 0, bg as isize);
         SendMessageW(list, LVM_SETTEXTCOLOR, 0, fg as isize);
-        for id in [ID_UP, ID_DOWN, ID_RESET, ID_CLOSE] {
-            theme::control(GetDlgItem(hwnd, id), "DarkMode_Explorer");
-        }
     }
 }
 
-/// Positions the controls and sets their font for the window's current DPI.
+/// Places the controls and sets their font for the window's current DPI.
 fn layout(hwnd: HWND) {
-    let dpi = match unsafe { GetDpiForWindow(hwnd) } {
-        0 => 96,
-        d => d,
-    };
-    let p = |v: i32| px(v, dpi);
-    let place = |id: i32, x: i32, y: i32, w: i32, h: i32| unsafe {
-        MoveWindow(GetDlgItem(hwnd, id), p(x), p(y), p(w), p(h), 1);
-    };
-    let list_w = 360;
-    let item_col = 200;
-    place(ID_HINT, 12, 10, CLIENT_W - 24, 50);
-    place(ID_LIST, 12, 66, list_w, CLIENT_H - 78);
-    let bx = 12 + list_w + 12;
-    let bw = CLIENT_W - bx - 12;
-    place(ID_UP, bx, 66, bw, 28);
-    place(ID_DOWN, bx, 100, bw, 28);
-    place(ID_RESET, bx, 146, bw, 28);
-    place(ID_CLOSE, bx, CLIENT_H - 12 - 28, bw, 28);
+    let dpi = win::dpi_of(hwnd);
+    let p = |v| px(v, dpi);
+    let list_w = 370;
+    let (bx, bw) = (list_w + 24, W - list_w - 36);
+    for (id, x, y, w, h) in [
+        (HINT, 12, 10, W - 24, 56),
+        (LIST, 12, 72, list_w, H - 84),
+        (UP, bx, 72, bw, 28),
+        (DOWN, bx, 106, bw, 28),
+        (RESET, bx, 152, bw, 28),
+        (CLOSE, bx, H - 40, bw, 28),
+    ] {
+        unsafe { MoveWindow(control(id), p(x), p(y), p(w), p(h), 1) };
+    }
+    let font = win::ui_font("Segoe UI", 9, dpi);
     unsafe {
-        let list = GetDlgItem(hwnd, ID_LIST);
-        SendMessageW(list, LVM_SETCOLUMNWIDTH, 0, p(item_col) as isize);
-        SendMessageW(list, LVM_SETCOLUMNWIDTH, 1, p(list_w - item_col - 24) as isize);
-    }
-
-    let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
-    lf.lfHeight = -(9 * dpi as i32 / 72);
-    lf.lfWeight = 400;
-    lf.lfCharSet = DEFAULT_CHARSET;
-    for (d, s) in lf.lfFaceName.iter_mut().zip("Segoe UI".encode_utf16()) {
-        *d = s;
-    }
-    let font = unsafe { CreateFontIndirectW(&lf) };
-    for id in [ID_HINT, ID_LIST, ID_UP, ID_DOWN, ID_RESET, ID_CLOSE] {
-        unsafe { SendMessageW(GetDlgItem(hwnd, id), WM_SETFONT, font as usize, 1) };
-    }
-    let old = FONT.with(|f| f.replace(font));
-    if !old.is_null() {
-        unsafe { DeleteObject(old) };
+        SendMessageW(control(LIST), LVM_SETCOLUMNWIDTH, 0, p(205) as isize);
+        SendMessageW(control(LIST), LVM_SETCOLUMNWIDTH, 1, p(list_w - 205 - 24) as isize);
+        for id in [HINT, LIST].into_iter().chain(BUTTONS) {
+            SendMessageW(control(id), WM_SETFONT, font as usize, 1);
+        }
+        let old = FONT.replace(font);
+        if !old.is_null() {
+            DeleteObject(old);
+        }
     }
 }
 
 fn selected_row() -> Option<usize> {
-    let r = unsafe { SendMessageW(item(ID_LIST), LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize) };
-    (r >= 0).then_some(r as usize)
+    let r = unsafe { SendMessageW(control(LIST), LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize) };
+    usize::try_from(r).ok()
 }
 
 fn set_state(list: HWND, row: usize, state: u32, mask: u32) {
     let mut it: LVITEMW = unsafe { std::mem::zeroed() };
     it.state = state;
     it.stateMask = mask;
-    unsafe { SendMessageW(list, LVM_SETITEMSTATE, row, &it as *const _ as isize) };
+    unsafe { SendMessageW(list, LVM_SETITEMSTATE, row, &raw const it as LPARAM) };
 }
 
-/// Rebuilds the list from the settings and selects `select` (or keeps the
-/// current selection).
+/// Fills the list from the settings; `select`, or else the current item, is
+/// selected afterwards.
 fn fill(select: Option<Item>) {
-    let Some((order, items, rows)) =
-        with_app(|a| (a.settings.order.clone(), a.settings.items.clone(), a.layout_rows()))
-    else {
-        return;
+    let Some((s, rows)) = with_app(|a| (a.settings.clone(), a.layout_rows())) else { return };
+    let list = control(LIST);
+    let select = select.or_else(|| s.order.get(selected_row()?).copied());
+    let send_text = |msg: u32, wp: usize, item: i32, sub: i32, text: &str| {
+        let t = wide(text);
+        let mut lv: LVITEMW = unsafe { std::mem::zeroed() };
+        lv.mask = LVIF_TEXT;
+        (lv.iItem, lv.iSubItem) = (item, sub);
+        lv.pszText = t.as_ptr().cast_mut();
+        unsafe { SendMessageW(list, msg, wp, &raw const lv as LPARAM) };
     };
-    let list = item(ID_LIST);
-    let select = select.or_else(|| selected_row().and_then(|r| order.get(r).copied()));
-    FILLING.with(|f| f.set(true));
-    unsafe {
-        SendMessageW(list, LVM_DELETEALLITEMS, 0, 0);
-        for (row, it) in order.iter().enumerate() {
-            let name = wide(it.menu_text());
-            let mut lv: LVITEMW = std::mem::zeroed();
-            lv.mask = LVIF_TEXT | LVIF_PARAM;
-            lv.iItem = row as i32;
-            lv.pszText = name.as_ptr() as *mut u16;
-            lv.lParam = ITEMS.iter().position(|x| x == it).unwrap_or(0) as isize;
-            SendMessageW(list, LVM_INSERTITEMW, 0, &lv as *const _ as isize);
-
-            let place = match items.iter().position(|x| x == it) {
-                Some(i) => Settings::place_text(i, rows),
-                None => "hidden".to_string(),
-            };
-            let place = wide(&place);
-            let mut sub: LVITEMW = std::mem::zeroed();
-            sub.iSubItem = 1;
-            sub.pszText = place.as_ptr() as *mut u16;
-            SendMessageW(list, LVM_SETITEMTEXTW, row, &sub as *const _ as isize);
-
-            // State image 2 = ticked, 1 = empty box.
-            let shown = items.contains(it);
-            set_state(list, row, if shown { 2 << 12 } else { 1 << 12 }, LVIS_STATEIMAGEMASK);
-        }
-        if let Some(row) = select.and_then(|s| order.iter().position(|x| *x == s)) {
-            set_state(list, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-            SendMessageW(list, LVM_ENSUREVISIBLE, row, 0);
-        }
+    FILLING.set(true);
+    unsafe { SendMessageW(list, LVM_DELETEALLITEMS, 0, 0) };
+    for (row, it) in s.order.iter().enumerate() {
+        let place = s.items.iter().position(|x| x == it);
+        send_text(LVM_INSERTITEMW, 0, row as i32, 0, it.name());
+        let text = place.map_or(tr!("hidden", "छिपा हुआ").into(), |i| Settings::place_text(i, rows));
+        send_text(LVM_SETITEMTEXTW, row, row as i32, 1, &text);
+        // State image 2 = ticked, 1 = empty box.
+        set_state(list, row, if place.is_some() { 2 << 12 } else { 1 << 12 }, LVIS_STATEIMAGEMASK);
     }
-    FILLING.with(|f| f.set(false));
+    if let Some(row) = select.and_then(|it| s.order.iter().position(|x| *x == it)) {
+        let on = LVIS_SELECTED | LVIS_FOCUSED;
+        set_state(list, row, on, on);
+        unsafe { SendMessageW(list, LVM_ENSUREVISIBLE, row, 0) };
+    }
+    FILLING.set(false);
     update_buttons();
 }
 
 fn update_buttons() {
     let row = selected_row();
-    let n = ITEMS.len();
     unsafe {
-        EnableWindow(item(ID_UP), row.is_some_and(|r| r > 0) as i32);
-        EnableWindow(item(ID_DOWN), row.is_some_and(|r| r + 1 < n) as i32);
+        EnableWindow(control(UP), row.is_some_and(|r| r > 0).into());
+        EnableWindow(control(DOWN), row.is_some_and(|r| r + 1 < ITEMS.len()).into());
     }
 }
 
-fn move_selected(up: bool) {
-    let Some(row) = selected_row() else { return };
-    let moved = with_app(|a| {
-        let it = *a.settings.order.get(row)?;
-        if a.settings.move_item(it, up) {
-            a.changed();
-            Some(it)
-        } else {
-            None
-        }
-    })
-    .flatten();
-    if let Some(it) = moved {
-        fill(Some(it));
-    }
-    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(item(ID_LIST)) };
+/// Changes the settings with `f`, given the selected item, and shows the result.
+fn change(f: impl FnOnce(&mut Settings, Item)) {
+    let row = selected_row().unwrap_or(0);
+    let it = with_app(|a| {
+        let it = a.settings.order[row.min(ITEMS.len() - 1)];
+        f(&mut a.settings, it);
+        a.changed();
+        it
+    });
+    fill(it);
+    unsafe { SetFocus(control(LIST)) };
 }
 
 fn on_list_changed(nm: &NMLISTVIEW) {
-    if FILLING.with(|f| f.get()) || nm.iItem < 0 {
+    if FILLING.get() || nm.iItem < 0 {
         return;
     }
     let changed = nm.uNewState ^ nm.uOldState;
     if changed & LVIS_STATEIMAGEMASK != 0 && nm.uOldState & LVIS_STATEIMAGEMASK != 0 {
         let on = (nm.uNewState & LVIS_STATEIMAGEMASK) >> 12 == 2;
-        let row = nm.iItem as usize;
         with_app(|a| {
-            if let Some(&it) = a.settings.order.get(row) {
+            if let Some(&it) = a.settings.order.get(nm.iItem as usize) {
                 a.settings.set_item(it, on);
                 a.changed();
             }
         });
-        // Refill later: the list must not be rebuilt inside its own notification.
-        unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
-                WIN.with(|w| w.get()),
-                WM_APP_REFILL,
-                0,
-                0,
-            )
-        };
+        unsafe { PostMessageW(WIN.get(), WM_APP_REFILL, 0, 0) };
     }
     if changed & LVIS_SELECTED != 0 {
         update_buttons();
@@ -359,7 +315,7 @@ fn on_list_changed(nm: &NMLISTVIEW) {
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
-            WIN.with(|w| w.set(hwnd));
+            WIN.set(hwnd);
             create_controls(hwnd);
             layout(hwnd);
             fill(Some(ITEMS[0]));
@@ -367,29 +323,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_COMMAND => {
             match (wp & 0xFFFF) as i32 {
-                ID_UP => move_selected(true),
-                ID_DOWN => move_selected(false),
-                ID_RESET => {
-                    let sel = selected_row();
-                    let keep = with_app(|a| {
-                        let keep = sel.and_then(|r| a.settings.order.get(r).copied());
-                        a.settings.reset_order();
-                        a.changed();
-                        keep
-                    })
-                    .flatten();
-                    fill(keep);
-                }
-                ID_CLOSE | IDCANCEL => unsafe {
-                    DestroyWindow(hwnd);
-                },
+                UP => change(|s, it| {
+                    s.move_item(it, true);
+                }),
+                DOWN => change(|s, it| {
+                    s.move_item(it, false);
+                }),
+                RESET => change(|s, _| s.reset_order()),
+                CLOSE | IDCANCEL => close(),
                 _ => {}
             }
             0
         }
         WM_NOTIFY => {
             let hdr = unsafe { &*(lp as *const NMHDR) };
-            if hdr.idFrom == ID_LIST as usize && hdr.code == LVN_ITEMCHANGED {
+            if hdr.idFrom == LIST as usize && hdr.code == LVN_ITEMCHANGED {
                 on_list_changed(unsafe { &*(lp as *const NMLISTVIEW) });
             }
             0
@@ -398,40 +346,29 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             fill(None);
             0
         }
-        WM_ERASEBKGND if crate::theme::dark() => {
+        WM_ERASEBKGND if theme::dark() => {
             let mut r = RECT::default();
             unsafe {
                 GetClientRect(hwnd, &mut r);
-                FillRect(wp as HDC, &r, crate::theme::dark_brush());
+                FillRect(wp as HDC, &r, theme::dark_brush());
             }
             1
         }
-        WM_CTLCOLORSTATIC => match crate::theme::ctl_color(wp as HDC) {
+        WM_CTLCOLORSTATIC => match theme::ctl_color(wp as HDC) {
             Some(b) => b as LRESULT,
             None => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
         },
         WM_DPICHANGED => {
             let r = unsafe { &*(lp as *const RECT) };
-            unsafe {
-                SetWindowPos(
-                    hwnd,
-                    null_mut(),
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            unsafe { SetWindowPos(hwnd, null_mut(), r.left, r.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
             layout(hwnd);
             0
         }
         WM_DESTROY => {
-            WIN.with(|w| w.set(null_mut()));
-            let f = FONT.with(|f| f.replace(null_mut()));
-            if !f.is_null() {
-                unsafe { DeleteObject(f) };
-            }
+            WIN.set(null_mut());
+            let f = FONT.replace(null_mut());
+            unsafe { DeleteObject(f) };
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
