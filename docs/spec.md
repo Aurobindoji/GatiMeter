@@ -191,10 +191,41 @@ history window shows today, this month, monthly totals and daily totals.
 (such as `write_watch`) default to their documented value when missing. Start with Windows
 uses `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (no admin rights).
 
-## Non-goals for 0.1
+## Changes in 0.2.0
+
+The program was written again from this specification. Settings, history and
+warning log keep their format. What behaves differently from the text above:
+
+* **Files.** A save is flushed to the disk, replaces the old file in one step
+  and keeps the previous version as `.bak`. A file that cannot be read or makes
+  no sense is renamed to `.damaged-<time>` and the backup is used. (Before,
+  such a history file counted as empty and was then overwritten.) Keys in
+  `settings.ini` that a version does not know are kept.
+* **Network.** Every adapter is compared with its own previous counters. An
+  adapter that appears, disappears or restarts its counters no longer spoils
+  the interval for the others.
+* **Beat.** Readings follow a fixed beat. A changed setting no longer causes a
+  reading after a few milliseconds, which showed 0 B/s or wild percentages.
+* **Slow devices.** Disk and GPU questions run on their own thread, so a disk
+  that spins up does not freeze the speeds. A sleeping disk is not asked
+  (`GetDevicePowerState`); the menu calls it "asleep".
+* **Write watch.** Processes are identified by process id and start time and
+  added up per program (`svchost.exe` per process). A process that starts
+  within a step counts with everything it wrote.
+* **Taskbar, left end.** Used only while the Start button leaves room there; on
+  a left-aligned taskbar the readout goes next to the tray icons.
+* **Floating window.** Sticks to screen edges after a drag, hides while a
+  full-screen program is in front on its monitor (can be turned off), and moves
+  into view when its monitor is gone.
+* **Tray icon.** Tried again every half second until the taskbar accepts it.
+* **Start with Windows.** Shown as off when Task Manager disabled the entry;
+  ticking it enables it again.
+* **New:** English and Hindi, daily data limit (`data_limit_mb`), amber and red
+  values (`warn_colors`), bars in the history, `--data-dir`, `crash.log`.
+## Non-goals
 
 * No kernel driver, ever.
-* No plug-ins, skins or translations yet.
+* No plug-ins or skins.
 * Windows 11 is the target. On Windows 10 the taskbar window sits over the
   right end of the task-button area instead of making room for itself.
 * Only the main taskbar (not the taskbars on other monitors).

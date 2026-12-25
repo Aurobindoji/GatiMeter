@@ -2,122 +2,106 @@
 
 ![icon](res/gatimeter-256.png)
 
-Network speed, system load and SSD-write warnings on the Windows taskbar, with
-**no kernel driver**.
+**हिंदी** · [English](#english)
 
-GatiMeter (गति = speed) shows upload/download speed, CPU, memory, GPU and disk
-load, and CPU/GPU/disk temperatures, either inside the taskbar next to the tray
-icons or in a small floating window. It also warns when a program keeps
-writing heavily to your SSD (see [SSD write warning](#ssd-write-warning)).
+Windows taskbar पर network speed, system का load और SSD लेखन की चेतावनी, **बिना किसी kernel driver के**।
 
-## Why
+GatiMeter (गति = speed) upload/download speed, CPU, memory, GPU और disk का load तथा CPU/GPU/disk का तापमान
+taskbar में tray icons के पास, या एक छोटी floating window में दिखाता है। कोई program लगातार SSD पर भारी लेखन करे तो
+वह भी बताता है।
 
-Some taskbar monitors read temperatures through the WinRing0 kernel driver.
-Microsoft Defender flags that driver (`HackTool:Win32/Winring0`) because it is
-a known vulnerable driver. GatiMeter installs and loads no driver at all. Every
-value comes from documented user-mode Windows interfaces, so it runs without
-admin rights and does not trip the antivirus.
+* **Menu:** taskbar के readout, floating window या tray icon पर right-click करें। Double-click से Task Manager खुलता है।
+* **भाषा:** Menu > *Language / भाषा* > हिंदी।
+* **रोज़ की data सीमा:** Menu > *रोज़ की data सीमा* में 1 से 5 GB चुनें; 80% और 100% पर सूचना मिलेगी (SIM के daily data के लिए)।
+* **SSD लेखन चेतावनी:** पहले से चालू है। सामान्य programs को *अनदेखे programs* में जोड़ सकते हैं।
+* Settings और history `%APPDATA%\GatiMeter` में रहती हैं। पुराने version की settings और history अपने आप चलती रहती हैं।
 
-## Values and where they come from
+---
+
+## English
+
+Network speed, system load and SSD-write warnings on the Windows taskbar, with **no kernel driver**.
+
+GatiMeter shows upload/download speed, CPU, memory, GPU and disk load, and CPU/GPU/disk temperatures, either inside
+the taskbar next to the tray icons or in a small floating window. It also warns when a program keeps writing heavily
+to your SSD, and when today's traffic reaches a limit you set.
+
+### Why
+
+Some taskbar monitors read temperatures through the WinRing0 kernel driver, which Microsoft Defender flags
+(`HackTool:Win32/Winring0`) as a known vulnerable driver. GatiMeter installs and loads no driver. Every value comes
+from user-mode Windows interfaces, so it runs without admin rights.
+
+### Values and where they come from
 
 | Item | Source |
 |---|---|
-| Upload / download | `GetIfTable2` byte counters |
+| Upload / download | `GetIfTable2` byte counters, each adapter followed on its own |
 | CPU usage | PDH `% Processor Utility` (what Task Manager shows) |
 | Memory | `GlobalMemoryStatusEx` |
 | GPU usage | PDH `GPU Engine` counters, busiest engine |
 | Disk activity | PDH `PhysicalDisk % Idle Time`, busiest disk |
-| GPU temperature | display driver's adapter performance data (`D3DKMTQueryAdapterInfo`) |
-| Disk temperature | `IOCTL_STORAGE_QUERY_PROPERTY` (NVMe, most SATA SSDs); the hottest disk by default, or one chosen in the menu |
-| CPU temperature | ACPI thermal zone counter: **approximate**; many PCs report a fixed value here |
+| GPU temperature | the display driver's performance data (`D3DKMTQueryAdapterInfo`) |
+| Disk temperature | `IOCTL_STORAGE_QUERY_PROPERTY` (NVMe, most SATA SSDs); a sleeping disk is not woken up |
+| CPU temperature | ACPI thermal zone: **approximate**; many PCs report a fixed value |
 
-Readings Windows does not give are shown as `--`. Run `GatiMeter.exe --probe > probe.txt`
-to see exactly what your PC reports.
+Readings Windows does not give are shown as `--`. `GatiMeter.exe --probe > probe.txt` shows what your PC reports.
 
-## Use
+### Use
 
-* Right-click the readout (taskbar or floating window) or the tray icon for the menu.
-* Double-click the readout to open Task Manager.
-* Hover for details: today's and this month's traffic, memory in GB, temperatures.
-* **Arrange items...** (in the menu) sets which items are shown and in what
-  order. The taskbar fills column by column, top then bottom, and the window
-  shows each item's place ("Column 2, top"). Changes appear at once.
-* **Items to show** has a tick box per item. The menu stays open while you
-  tick or untick, so several items can be changed in one go.
-* Menus and windows follow the Windows app theme (dark or light).
-* Menu: network adapter, disk for the temperature, bytes or bits, labels, taskbar side,
-  floating-window options (always on top, click-through, lock, opacity,
-  colours), font, update interval, traffic history, start with Windows.
+* Right-click the readout or the tray icon for the menu; double-click opens Task Manager; hover for details.
+* **Items to show** and **Ignored programs** have tick boxes; the menu stays open while you change several.
+* **Arrange items** sets the order. The taskbar fills column by column, top then bottom.
+* High load and high temperatures turn amber and red (*Appearance* switches that off).
+* **Daily data limit** tells you at 80 % and 100 % of the chosen amount, for mobile plans with a daily quota.
+* The floating window sticks to screen edges, hides behind full-screen programs, and returns with its monitor.
+* The traffic history shows bars per day and month. F5 refreshes it, Esc closes it.
+* Menus and windows follow the Windows dark or light app theme, in English or Hindi.
 
-## SSD write warning
+### SSD write warning
 
-On by default (since 0.1.6). To turn it off, untick **SSD write warning > Warn
-about heavy SSD writes**; your choice is kept.
-It looks for a program that keeps writing to the SSDs, such as a driver
-that rewrites its log file over and over, and shows a notification:
+On by default. It looks for a program that keeps writing to the SSDs, such as a driver that rewrites its log file over
+and over:
 
-* Every 10 seconds it reads every program's write counter (one
-  `NtQuerySystemInformation` call, with no admin rights, and services running
-  as SYSTEM included) and what the SSDs really wrote (PDH
-  `PhysicalDisk Disk Write Bytes/sec`, only disks without seek penalty).
-* Every 10-second step, what the SSDs wrote is shared out among the programs
-  that write steadily (in at least 2 of every 3 minutes, with no single
-  minute holding half of their bytes), the most believable
-  first. A program whose counter runs above everything the SSDs wrote (a
-  browser's pipe traffic, for example) goes last and usually gets nothing.
-* It warns when a program's estimated share stays at or above the chosen limit
-  (1, 2, 5 or 10 GB per hour; 2 by default) for 15 minutes. One big file copy
-  does not count.
-* While a program keeps writing heavily, the warning repeats every hour and says
-  how long it has been going on and about how much it has written so far
-  ("Still heavy SSD writes"). To never be warned
-  about a program (a torrent client, for example), tick it in **SSD write
-  warning > Ignored programs**; untick it to watch it again. The list offers
-  the ignored programs, the recently warned ones and the busiest writers. The
-  choice is kept as `write_ignore=` in settings.ini.
-* Each warning adds a hint. Web browsers write a lot (cache, history, many
-  tabs), so a browser is called "usually normal". Any other program, however
-  well known, can go wrong, so it is "worth checking". The report shows the
-  same hint in its **Likely** column.
-* **SSD write report...** shows the last 15 minutes: what the SSDs wrote, the
-  busiest writers, and recent warnings (`%APPDATA%\GatiMeter\write_alerts.csv`).
+* Every 10 seconds it reads every program's write counter (no admin rights; SYSTEM services included) and what the
+  SSDs really wrote.
+* The processes of one program are added up, also short-lived ones; `svchost.exe` services stay separate.
+* What the SSDs wrote is shared out among the programs that write steadily, the most believable first. Details:
+  [docs/spec.md](docs/spec.md).
+* It warns when a program's estimated share stays above the limit (1, 2, 5 or 10 GB per hour) for 15 minutes, and
+  again every hour. One big file copy does not count.
 
-Limit: without admin rights Windows does not say which file a program writes,
-and a program's write counter also includes pipes and network traffic. So the
-report names the program, not the file. Resource Monitor (`resmon`, Disk tab)
-shows the file. GatiMeter only reads and warns; it never stops a program or
-deletes anything.
+Without admin rights Windows does not say which file a program writes, so the report names the program. Resource
+Monitor (`resmon`, Disk tab) shows the file. GatiMeter only reads and warns; it never stops a program.
 
-## Files
+### Files
 
-Settings: `%APPDATA%\GatiMeter\settings.ini`. Daily traffic:
-`%APPDATA%\GatiMeter\history.csv`. "Start with Windows" writes to
-`HKCU\...\CurrentVersion\Run`.
+In `%APPDATA%\GatiMeter`: `settings.ini`, `history.csv`, `write_alerts.csv`, and `crash.log` if it ever crashes. Each
+save keeps the previous version as `.bak`; a damaged file is put aside, never overwritten.
+`--data-dir <folder>` keeps everything in another folder (portable use).
 
-## Build
+### Build
 
-Needs Rust (MSVC toolchain) and the Windows SDK (for `rc.exe`).
+Needs Rust. With the MSVC toolchain also the Windows SDK, with the GNU toolchain also MinGW (`windres`).
 
 ```
+cargo test
 cargo build --release
 ```
 
-The program is `target\release\GatiMeter.exe` (single file, about 500 KB).
-`python tools/make_icon.py` redraws the icon.
+The program is `target\release\GatiMeter.exe`, a single file. `python tools/make_icon.py` redraws the icon.
 
-## Limits (0.1)
+### Limits
 
-* Built for Windows 11. On Windows 10 the taskbar readout covers the right end
-  of the task-button area instead of making room.
-* Only the main taskbar, not those on other monitors.
-* The exe is not code-signed, so SmartScreen may ask once ("Run anyway").
+* Built for Windows 11. On Windows 10 the readout covers the right end of the task-button area.
+* Only the main taskbar, not those on other monitors. With very many open windows it can cover task buttons.
+* The exe is not code-signed, so SmartScreen may ask once.
 
-## Clean room
+### Clean room
 
-GatiMeter was written from a feature description ([docs/spec.md](docs/spec.md)),
-not from another monitor's source code. No code, resources, skins or text were
-copied from TrafficMonitor or any similar tool.
+GatiMeter was written from a feature description ([docs/spec.md](docs/spec.md)), not from another monitor's source
+code.
 
-## Licence
+### Licence
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
